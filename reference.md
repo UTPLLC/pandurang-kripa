@@ -207,7 +207,7 @@ The app uses a **Node.js + Express** backend that serves static files and provid
 1. Frontend calls `fetch('/api/push', { method: 'POST', body: { agentFolder, fileName, repoLink } })`
 2. `server.js` receives the request at `POST /api/push`
 3. `routes/push.js` validates input and calls `gitExecutor.executePush()`
-4. `gitExecutor.js` runs each git command via `child_process.execSync()` inside the agent folder
+4. `gitExecutor.js` normalizes the path separators and uses the EXACT assigned folder path (no `path.resolve()` fallback — that was the bug), auto-creates if missing, then runs git commands via `child_process.execSync()` inside that exact folder
 5. Returns JSON with per-step exit codes, output, and overall success/failure
 
 **Git steps executed (inside agent folder):**
@@ -361,24 +361,44 @@ curl -X POST http://localhost:5000/api/push -H "Content-Type: application/json" 
 - GitHub token integration for authenticated pushes
 - Watch mode — auto-push on file change
 
-### Path Resolution
-
-Agent folder paths are resolved to absolute paths via `path.resolve()` in `gitExecutor.js` before any filesystem operations. This handles relative or short folder names (e.g. `claude` instead of `C:/projects/School Studio/claude`) that may have been stored by older project data.
-
-If the resolved agent folder does not exist on disk, the backend auto-creates it with `fs.mkdirSync({ recursive: true })` and proceeds with `git init`. This makes the system robust to:
-- Stale/incomplete paths from old project data
-- Projects created before this fix was applied
-- Missing folders that the user intended to create
-
-Error messages always show the resolved absolute path for easy debugging.
-
-### Folder Picker Path Fix
-
-The browser File System Access API (`showDirectoryPicker`) and legacy File API (`webkitdirectory`) only expose the directory name (e.g. `claude`), not the full absolute path. Previously this caused stored `folderPath` values to be just the folder name, which failed `fs.existsSync()` on the backend.
-
-**Fix:** `browseAgentPath()` and `browseEditAgentPath()` in `ui.js` now prepend `formState.mainFolder` (or `editFormState.mainFolder`) to the selected folder name, so the stored path is always a full absolute path like `C:/projects/School Studio/claude`.
-
 ## Fixes Applied
+
+### Fake/Test Path Bug — Backend Using Wrong Location Instead of Real Assigned Path
+
+**Symptoms:** Push/init failed because git operations ran in the wrong folder. The backend created `.git` and looked for files in `C:\xampp\htdocs\easy window\claude` instead of the real assigned path like `C:\xampp\htdocs\easy window\School Studio\claude`.
+
+**Root cause (data layer):** `openFolderPicker()` in `ui.js` returned only the folder name (e.g. `claude`) instead of the full absolute path. The browser File APIs (`showDirectoryPicker`, `webkitdirectory`) only expose the directory name, not the full path. This caused `folderPath` in project data to be stored as just `claude`.
+
+**Root cause (backend):** `gitExecutor.js` used `path.resolve(agentFolder)` which prepends the server's current working directory to relative/short names. `path.resolve('claude')` produces `C:\xampp\htdocs\easy window\claude` (relative to server CWD) instead of the intended `C:\xampp\htdocs\easy window\School Studio\claude`. The auto-create then silently created a folder at this wrong location, masking the real problem.
+
+**Fix — Frontend:** `browseAgentPath()` and `browseEditAgentPath()` in `ui.js` now prepend `formState.mainFolder` (or `editFormState.mainFolder`) to the folder name returned by `openFolderPicker()`, ensuring the stored path is always a full absolute path like `C:/xampp/htdocs/easy window/School Studio/claude`.
+
+**Fix — Backend:** Removed `path.resolve()` from `gitExecutor.js`. The backend now uses the EXACT assigned agent folder path from project data as-is, only normalizing path separators with `path.normalize()`. If the folder doesn't exist, it's auto-created at that exact location. If the path is relative/short (from old buggy project data), it stays relative — no silent resolution to a wrong absolute path.
+
+**Execution flow (backend):**
+1. Receive `agentFolder` from project data (via `repoPush.js`)
+2. Normalize path separators only: `path.normalize(agentFolder)`
+3. If folder does not exist: auto-create at that exact path
+4. If the selected file does not exist in that folder: fail with the exact path shown
+5. Run all git commands (`init`, `remote`, `add`, `commit`, `push`) inside that exact path
+
+**What was NOT happening (false paths):**
+| False path | Origin | Why wrong |
+|---|---|---|
+| `C:\xampp\htdocs\easy window\claude` | `path.resolve('claude')` + server CWD | Not the project's subfolder |
+| `claude` (relative) | `openFolderPicker()` returning only folder name | Not absolute, resolves to server CWD |
+
+**What IS now happening:**
+| Real path | Origin | Correct? |
+|---|---|---|
+| `C:\xampp\htdocs\easy window\School Studio\claude` | `formState.mainFolder` + folder name from Browse | Yes — full absolute path |
+| `C:\xampp\htdocs\easy window\projects\School Studio\claude` | Manually typed in input | Yes — whatever the user assigned |
+
+**Verification:**
+- The `folderPath` stored in project data must be a full absolute path
+- The project detail page shows the real `folderPath` for each agent
+- The backend log (`[push] Received agentFolder: ...`) shows exactly what was sent
+- After push, `.git` should exist at the REAL assigned path, e.g. `C:\xampp\htdocs\easy window\School Studio\claude\.git`
 
 ### Async Folder Picker Bug
 
