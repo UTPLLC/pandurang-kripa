@@ -10,11 +10,15 @@ A local HTML-based project manager for organizing AI agent workspaces with folde
 easy window/
 ├── index.html
 ├── reference.md
-├── start-server.bat        — Double-click to launch PHP dev server on port 5000
-├── start-server.ps1        — PowerShell version of the server launcher
+├── package.json                 — Node.js project config (Express dependency)
+├── server/
+│   ├── server.js                — Express server: static files + API routes
+│   ├── gitExecutor.js           — Git command execution via child_process
+│   └── routes/
+│       └── push.js              — POST /api/push route handler
+├── start-server.bat             — Double-click to launch Node.js server on port 5000
+├── start-server.ps1             — PowerShell version of the server launcher
 ├── src/
-│   ├── api/
-│   │   └── push.php            — PHP endpoint: executes real git commands server-side
 │   ├── css/
 │   │   └── styles.css
 │   ├── js/
@@ -23,7 +27,7 @@ easy window/
 │   │   ├── agents.js       — agent definitions (default + custom + repos)
 │   │   ├── projects.js     — project CRUD (create/read/update/delete)
 │   │   ├── filewatch.js    — file selection state management
-│   │   ├── repoPush.js     — real git push via PHP API (executePush)
+│   │   ├── repoPush.js     — real git push via Node.js API (executePush)
 │   │   └── ui.js           — all DOM rendering and user interaction
 │   └── data/
 │       └── schema-notes.md — data schema documentation
@@ -37,9 +41,10 @@ easy window/
 ## Quick Start
 
 1. Double-click `start-server.bat` (or run `start-server.ps1` in PowerShell)
-2. Your browser opens to `http://localhost:5000/`
-3. The app loads with full push functionality
-4. Press Ctrl+C in the terminal to stop the server
+2. The script runs `npm install` (first time only), then starts the Node.js server
+3. Your browser opens to `http://localhost:5000/`
+4. The app loads with full push functionality
+5. Press Ctrl+C in the terminal to stop the server
 
 ## Architecture
 
@@ -52,9 +57,11 @@ easy window/
 | `storage.js` | Read/write `localStorage`, persistence layer |
 | `agents.js` | Agent definitions (ChatGPT, Claude, custom), repo link CRUD |
 | `projects.js` | Project data operations (create, read, update, delete) |
-| `filewatch.js` | File selection state management (in-memory) |
-| `repoPush.js` | Real git push — calls PHP API via fetch, renders terminal output |
-| `push.php` | PHP endpoint — executes git init/add/commit/push on server |
+| `filewatch.js` | File selection state management (persisted to localStorage) |
+| `repoPush.js` | Real git push — calls Node.js API via fetch, renders terminal output |
+| `server.js` | Express server — serves static files + API endpoints |
+| `gitExecutor.js` | Executes git commands via Node.js child_process |
+| `routes/push.js` | POST /api/push — validates input, calls gitExecutor |
 | `ui.js` | DOM rendering, event handlers, folder picker, form state |
 | `app.js` | Initializes global `state`, kicks off rendering |
 
@@ -174,7 +181,7 @@ Status: Ready to push
 
 #### Push Workflow (click "Push this file to repo")
 
-When the button is clicked, `executePush()` in `repoPush.js` calls the PHP API endpoint `src/api/push.php` via `fetch()` to execute real git commands on the server. The agent box expands inline with:
+When the button is clicked, `executePush()` in `repoPush.js` calls the Node.js backend endpoint `/api/push` via `fetch()` to execute real git commands on the server. The agent box expands inline with:
 
 1. **Project Context Bar** — Shows project name, agent name, agent folder path, and current timestamp — all pulled dynamically from project state.
 
@@ -193,28 +200,32 @@ When the button is clicked, `executePush()` in `repoPush.js` calls the PHP API e
 
 #### How It Works
 
-The app must be accessed via a local web server so that `fetch()` can call the PHP backend. Run `start-server.bat` (or `start-server.ps1`) to start PHP's built-in server on `http://localhost:5000/`, then open that URL in your browser. The PHP endpoint:
+The app uses a **Node.js + Express** backend that serves static files and provides a `/api/push` endpoint. Run `start-server.bat` to start the server on `http://localhost:5000/`, then open that URL in your browser.
 
-1. Receives `agentFolder`, `fileName`, `repoLink` via POST
-2. Checks if `.git` exists in the agent folder — if missing, runs `git init` + `git branch -M main`
-3. Checks if remote `origin` is configured — if missing, runs `git remote add origin`
-4. Runs `git add <fileName>`, then `git commit`, then `git push -u origin main`
+**Backend flow:**
+
+1. Frontend calls `fetch('/api/push', { method: 'POST', body: { agentFolder, fileName, repoLink } })`
+2. `server.js` receives the request at `POST /api/push`
+3. `routes/push.js` validates input and calls `gitExecutor.executePush()`
+4. `gitExecutor.js` runs each git command via `child_process.execSync()` inside the agent folder
 5. Returns JSON with per-step exit codes, output, and overall success/failure
 
-All git commands execute inside the agent folder on the server. No fake previews — success is real.
+**Git steps executed (inside agent folder):**
 
-**Protocol check:** `executePush()` detects `file://` protocol and shows an error message directing the user to run `start-server.bat` and access via `http://localhost:5000/` instead.
+| Step | Condition | Command |
+|------|-----------|---------|
+| Init | `.git` missing | `git init` + `git branch -M main` |
+| Remote | no origin set | `git remote add origin <repoLink>` |
+| User config | user.name/email unset | `git config user.name "Easy Window User"` |
+| Add | always | `git add "<fileName>"` |
+| Commit | always | `git commit -m "Update <fileName> via Easy Window"` |
+| Push | always | `git push -u origin main` |
 
-**Git user auto-config:** If `git config user.name` or `git config user.email` are not set (globally or locally), the PHP endpoint sets them to defaults (`Easy Window User` / `user@easy-window.local`) so commits never fail due to missing identity.
+**Protocol check:** `executePush()` detects `file://` protocol and shows an error — the app must be served via HTTP for `fetch()` to work.
 
-#### Auto Git Setup (PHP Backend, `src/api/push.php`)
+**Git user auto-config:** If `user.name` or `user.email` are not set, `gitExecutor.js` sets defaults so commits never fail.
 
-- **`git init`** — Only runs if `.git` folder is missing from the agent folder
-- **`git branch -M main`** — Renames default branch to `main` (runs after init)
-- **`git remote add origin`** — Only runs if `git remote get-url origin` fails (no remote configured)
-- **Idempotent**: Repeated pushes do not re-init or re-add the remote
-
-#### Values Passed to PHP API
+#### Values Passed to API
 
 | Value | Source | Example |
 |-------|--------|---------|
@@ -235,14 +246,73 @@ All git commands execute inside the agent folder on the server. No fake previews
 #### File Structure
 
 ```
-src/
-├── api/
-│   └── push.php         — PHP endpoint that executes real git commands
-├── css/
-│   └── styles.css
-├── js/
-│   ├── repoPush.js      — executePush() calls PHP API, renders terminal output
-│   └── ...
+easy window/
+├── server/
+│   ├── server.js         — Express entry point (static + API)
+│   ├── gitExecutor.js    — child_process git execution
+│   └── routes/
+│       └── push.js       — POST /api/push handler
+├── src/
+│   ├── css/
+│   │   └── styles.css
+│   ├── js/
+│   │   ├── repoPush.js   — fetch('/api/push'), renders terminal output
+│   │   └── ...
+```
+
+## Backend Architecture (Node.js + Express)
+
+```
+Browser (repoPush.js)          Node.js Server (port 5000)
+┌─────────────────────┐        ┌──────────────────────────────┐
+│ fetch('/api/push')  │───────>│ server.js                    │
+│   POST              │        │   ├── static files (./)      │
+│   {                 │        │   └── /api/push              │
+│     agentFolder,    │        │       └── routes/push.js     │
+│     fileName,       │        │           └── gitExecutor.js │
+│     repoLink        │        │               ├── execSync() │
+│   }                 │        │               ├── git init   │
+│                     │<───────│               ├── git add    │
+│ { success, steps }  │        │               ├── git commit │
+└─────────────────────┘        │               └── git push   │
+                               └──────────────────────────────┘
+```
+
+- `server.js` — Express app listening on port 5000. Serves all static files from project root.
+- `routes/push.js` — POST `/api/push`. Validates required fields, calls `executePush()`.
+- `gitExecutor.js` — Runs git commands via `child_process.execSync()` with 60s timeout.
+
+## Debug / Troubleshooting
+
+### "TypeError: Failed to fetch" — Root Causes
+
+| Cause | Why | Fix |
+|-------|-----|-----|
+| App opened via `file://` | `fetch()` does not work on `file://` protocol | Run `start-server.bat` and open `http://localhost:5000/` |
+| Express server not running | No backend to handle the request | Run `start-server.bat` — it starts the Node.js server |
+| Port conflict | Port 5000 already in use | Close other apps on port 5000, or change PORT in `server.js` |
+| Wrong fetch URL | Frontend calling wrong path | `repoPush.js` calls `fetch('/api/push')` — must match Express route |
+| CORS | Cross-origin request blocked | Not an issue since Express serves both static files and API on same port |
+
+### Checking if `.git` was created
+
+Inside the agent folder (e.g. `School Studio/chatgpt/`), check for a `.git` subdirectory:
+```
+dir /a .git
+```
+If it exists, git init ran successfully. If not, the push API was never called successfully.
+
+### Checking if commits reached GitHub
+
+After a successful push, visit your GitHub repo URL in a browser. You should see:
+- The committed file listed
+- A commit message like "Update filename.md via Easy Window"
+
+### Verifying the backend is running
+
+In a browser, navigate to `http://localhost:5000/`. If the Easy Window app loads, the server is running. To test the API directly:
+```
+curl -X POST http://localhost:5000/api/push -H "Content-Type: application/json" -d "{\"agentFolder\":\"...\",\"fileName\":\"...\",\"repoLink\":\"...\"}"
 ```
 
 ## Key Design Decisions
@@ -276,6 +346,38 @@ src/
 - `folderPath` — the project-specific folder path for this agent
 - `repoLink` — optional, empty string if not provided
 
+## Remaining Limitations
+
+- **File selection only stores filename, not full path** — The browser File API does not expose the full file path for security reasons. The filename is matched against files in the agent folder. If the selected file is not in the agent folder, push will fail.
+- **GitHub push requires authentication** — The git push command will prompt for credentials unless SSH keys or credential helpers are configured. This is outside the app's control.
+- **Single-threaded server** — PHP's built-in server and Node.js `execSync()` are blocking. Only one push at a time.
+
+## Future Improvements
+
+- Store full file paths via the File System Access API (`showDirectoryPicker` + relative path)
+- SSH key management UI
+- Multi-push (select and push multiple files)
+- Push progress streaming via Server-Sent Events
+- GitHub token integration for authenticated pushes
+- Watch mode — auto-push on file change
+
+### Path Resolution
+
+Agent folder paths are resolved to absolute paths via `path.resolve()` in `gitExecutor.js` before any filesystem operations. This handles relative or short folder names (e.g. `claude` instead of `C:/projects/School Studio/claude`) that may have been stored by older project data.
+
+If the resolved agent folder does not exist on disk, the backend auto-creates it with `fs.mkdirSync({ recursive: true })` and proceeds with `git init`. This makes the system robust to:
+- Stale/incomplete paths from old project data
+- Projects created before this fix was applied
+- Missing folders that the user intended to create
+
+Error messages always show the resolved absolute path for easy debugging.
+
+### Folder Picker Path Fix
+
+The browser File System Access API (`showDirectoryPicker`) and legacy File API (`webkitdirectory`) only expose the directory name (e.g. `claude`), not the full absolute path. Previously this caused stored `folderPath` values to be just the folder name, which failed `fs.existsSync()` on the backend.
+
+**Fix:** `browseAgentPath()` and `browseEditAgentPath()` in `ui.js` now prepend `formState.mainFolder` (or `editFormState.mainFolder`) to the selected folder name, so the stored path is always a full absolute path like `C:/projects/School Studio/claude`.
+
 ## Fixes Applied
 
 ### Async Folder Picker Bug
@@ -285,6 +387,17 @@ src/
 ### Recursive deleteProject Bug
 
 UI `deleteProject()` was calling itself recursively instead of calling `projects.js deleteProject()`. **Fix:** renamed UI handler to `handleDeleteProject()` which calls `window.deleteProject()` from `projects.js`.
+
+### Missing Node.js Backend (Push Never Executed)
+
+The frontend called `fetch('src/api/push.php')` which required a PHP server that often wasn't running. Even when running, the PHP built-in server was unreliable. **Fix:** replaced with a Node.js + Express backend (`server/server.js`) that:
+- Serves static files AND the API on the same port (5000)
+- Uses `child_process.execSync()` to execute real git commands
+- Frontend calls `fetch('/api/push')` which always resolves correctly
+- `start-server.bat` runs `npm install` then `node server/server.js`
+- Added `file://` protocol detection with clear error message
+- Added git user.name/user.email auto-config in `gitExecutor.js`
+- Added file selection lock/unlock and localStorage persistence in `filewatch.js`
 
 ## Archive
 
