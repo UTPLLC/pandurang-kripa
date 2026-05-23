@@ -227,11 +227,13 @@ The app uses a **Node.js + Express** backend that serves static files and provid
 
 #### Values Passed to API
 
+All values come **exclusively** from saved project data — nothing is hardcoded, no test defaults, no fallback URLs.
+
 | Value | Source | Example |
 |-------|--------|---------|
-| `agentFolder` | `agent.folderPath` | `D:/Projects/MyApp/chatgpt` |
-| `fileName` | `fileWatchState[].fileName` | `claude-to-gpt.md` |
-| `repoLink` | `agent.repoLink` | `https://github.com/user/repo.git` |
+| `agentFolder` | `agent.folderPath` | `C:\xampp\htdocs\easy window\School Studio\claude` |
+| `fileName` | `fileWatchState[].fileName` | `reference.md` |
+| `repoLink` | `agent.repoLink` | `https://github.com/UTPLLC/pandurang-kripa` |
 
 #### File State
 
